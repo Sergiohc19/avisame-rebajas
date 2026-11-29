@@ -10,21 +10,18 @@
    ?a=probar      POST {d}                                             → manda un aviso de prueba
    ?a=cron        GET  (Authorization: Bearer CRON_SECRET)             → revisa todos los precios (1 vez al día)
    Los datos de cada móvil se guardan en Vercel Blob (privado) en u/<id>.json. */
-import { generateText, gateway, isStepCount } from 'ai';
+import { generateText } from 'ai';
 import { get, put, list } from '@vercel/blob';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import * as webpush from 'web-push';
 
 const MODEL = process.env.MODELO || 'google/gemini-3.5-flash';
 const MODEL_LITE = process.env.MODELO_LITE || 'google/gemini-3.5-flash-lite';
-// Con una clave gratis de Google AI Studio (GEMINI_API_KEY) se usa Gemini + Búsqueda de Google;
-// si no, Vercel AI Gateway.
+// IA: Gemini con la clave gratis de Google AI Studio (GEMINI_API_KEY); si no hay, Vercel AI Gateway.
+// Búsqueda en internet: DuckDuckGo / Bing (gratis), y luego se lee el precio en cada tienda.
 const GKEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
 const google = GKEY ? createGoogleGenerativeAI({ apiKey: GKEY }) : null;
-const ia = (lite = false): any => google ? google(lite ? (process.env.GEMINI_LITE || 'gemini-flash-lite-latest') : (process.env.GEMINI || 'gemini-flash-latest')) : (lite ? MODEL_LITE : MODEL);
-const buscador = (max = 10): any => google
-  ? { google_search: google.tools.googleSearch({}) }
-  : { buscar: gateway.tools.parallelSearch({ mode: 'fast', maxResults: max, location: 'es' }) };
+const ia = (lite = false): any => google ? google(lite ? (process.env.GEMINI_LITE || 'gemini-flash-lite-latest') : (process.env.GEMINI || 'gemini-3.5-flash')) : (lite ? MODEL_LITE : MODEL);
 const SITE = 'https://avisame-rebajas.vercel.app';
 const MAX_ITEMS = 40;
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
@@ -215,51 +212,71 @@ ${textoVisible(p.html)}`,
       } catch { /* sigue */ }
     }
   }
-  // la tienda no deja leer la página: buscar el precio en internet
+  // la tienda no deja leer la página: mirar el precio en los resultados del buscador
   try {
-    const { text } = await generateText({
-      model: ia(),
-      tools: buscador(6),
-      stopWhen: isStepCount(3),
-      prompt: `¿Cuál es el precio actual de este producto en esta tienda? Enlace: ${url}${pista ? `\nProducto: ${pista}` : ''}
-Busca en internet y responde solo JSON: {"precio": número o null, "moneda": "EUR", "nombre": "nombre del producto"}. Si no lo encuentras con seguridad, "precio": null.`,
-    });
-    const j = sacaJSON(text);
-    const pr = num(j?.precio);
-    if (pr) return { nombre: limpia(j?.nombre, 160) || pista, precio: pr, moneda: j?.moneda || 'EUR', fuente: 'busqueda', final: url };
+    const q = pista ? `${pista} ${host(url)}` : url;
+    const res = (await buscaWeb(q)).filter((r) => host(r.url) === host(url)).slice(0, 5);
+    if (res.length) {
+      const { text } = await generateText({
+        model: ia(true),
+        prompt: `Producto: ${pista || '?'}\nEnlace: ${url}\nResultados del buscador de esa tienda:\n${res.map((r, i) => `${i + 1}. ${r.title} — ${r.snippet} (${r.url})`).join('\n')}
+¿Qué precio actual tiene ESE producto? Responde solo JSON: {"precio": número o null, "moneda": "EUR"}. Si no está claro, null.`,
+      });
+      const j = sacaJSON(text);
+      const pr = num(j?.precio);
+      if (pr) return { nombre: pista, precio: pr, moneda: j?.moneda || 'EUR', fuente: 'busqueda', final: url };
+    }
   } catch { /* nada */ }
   return { precio: null, fuente: 'ninguna', final: url, error: p.status ? `La tienda respondió ${p.status}` : 'No se pudo abrir la página' };
 }
 
-// ───────── buscar dónde lo venden ─────────
-function urlsDe(steps: any[]): Set<string> {
-  const s = new Set<string>();
-  const txt = JSON.stringify(steps.flatMap((st: any) => [st.toolResults, st.content, st.sources]).filter(Boolean));
-  for (const m of txt.matchAll(/https?:\/\/[^"\\\s)]+/g)) s.add(m[0].replace(/[.,]+$/, ''));
-  return s;
+// ───────── buscador web gratis (DuckDuckGo, y Bing si falla) ─────────
+type Web = { title: string; url: string; snippet: string };
+const strip = (h: string) => decodeEnt(h.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+async function ddg(q: string): Promise<Web[]> {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 9000);
+  try {
+    const r = await fetch('https://html.duckduckgo.com/html/', {
+      method: 'POST', signal: ctl.signal,
+      headers: { 'user-agent': UA, 'content-type': 'application/x-www-form-urlencoded', 'accept-language': 'es-ES,es;q=0.9' },
+      body: new URLSearchParams({ q, kl: 'es-es' }).toString(),
+    });
+    const h = await r.text();
+    const out: Web[] = [];
+    for (const m of h.matchAll(/<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g)) {
+      let u = decodeEnt(m[1]);
+      const ud = u.match(/[?&]uddg=([^&]+)/); if (ud) u = decodeURIComponent(ud[1]);
+      if (u.startsWith('//')) u = 'https:' + u;
+      if (/duckduckgo\.com\/y\.js|bing\.com\/aclick/.test(u)) continue; // anuncios
+      out.push({ title: strip(m[2]), url: u, snippet: strip(m[3] || '') });
+    }
+    return out;
+  } catch { return []; } finally { clearTimeout(t); }
 }
-/** Los enlaces de la Búsqueda de Google llegan como redirecciones: se resuelven a la página real. */
-async function resuelve(u: string): Promise<string> {
-  if (!/grounding-api-redirect|vertexaisearch\.cloud\.google\.com/.test(u)) return u;
-  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 5000);
-  try { const r = await fetch(u, { redirect: 'manual', signal: ctl.signal }); return r.headers.get('location') || u; }
-  catch { return u; } finally { clearTimeout(t); }
+async function bing(q: string): Promise<Web[]> {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 9000);
+  try {
+    const r = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=es&cc=ES&mkt=es-ES`, { signal: ctl.signal, headers: { 'user-agent': UA, 'accept-language': 'es-ES,es;q=0.9' } });
+    const h = await r.text();
+    const out: Web[] = [];
+    for (const m of h.matchAll(/<li class="b_algo"[\s\S]*?<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a><\/h2>([\s\S]*?)<\/li>/g)) {
+      let u = decodeEnt(m[1]);
+      const bu = u.match(/[?&]u=a1([^&]+)/);
+      if (/bing\.com\/ck\//.test(u) && bu) { try { u = atob(bu[1].replace(/-/g, '+').replace(/_/g, '/')); } catch { continue; } }
+      const sn = m[3].match(/<p[^>]*>([\s\S]*?)<\/p>/);
+      out.push({ title: strip(m[2]), url: u, snippet: strip(sn?.[1] || '') });
+    }
+    return out;
+  } catch { return []; } finally { clearTimeout(t); }
 }
-async function fuentesDe(r: any): Promise<Set<string>> {
-  const s = urlsDe(r.steps as any[]);
-  for (const src of (r.sources || [])) if (src?.url) s.add(src.url);
-  const res = await Promise.all([...s].slice(0, 40).map(resuelve));
-  return new Set(res.filter((u) => !/grounding-api-redirect|vertexaisearch/.test(u)));
+async function buscaWeb(q: string): Promise<Web[]> {
+  let r = await ddg(q);
+  if (r.length < 3) r = r.concat(await bing(q));
+  return r.filter((x) => urlSegura(x.url));
 }
-/** Devuelve el enlace válido: el mismo si salió en la búsqueda, o la página de esa tienda que salió en la búsqueda. */
-function enlaceFuente(u: string, fuentes: Set<string>, usadas: Set<string>): string | null {
-  const norm = (x: string) => x.replace(/[?#].*$/, '').replace(/\/$/, '');
-  for (const f of fuentes) if (f === u || norm(f) === norm(u)) return f;
-  const h = host(u);
-  for (const f of fuentes) if (host(f) === h && !usadas.has(f) && new URL(f).pathname.length > 1) return f;
-  return null;
-}
+const NO_TIENDA = /(pinterest|instagram|facebook|tiktok|youtube|twitter|x\.com|reddit|wikipedia|quora|forocoches|blogspot|wordpress\.com|medium\.com|duckduckgo|bing\.com|google\.)/i;
 
+// ───────── buscar dónde lo venden ─────────
 async function buscar(entrada: { foto?: string; url?: string; texto?: string }) {
   let base: Datos & { url?: string; tienda?: string } = {};
   const partes: any[] = [];
@@ -274,50 +291,62 @@ async function buscar(entrada: { foto?: string; url?: string; texto?: string }) 
     partes.push({ type: 'image', image: m[2], mediaType: m[1] });
   }
   if (entrada.texto) partes.push({ type: 'text', text: `El usuario busca: ${entrada.texto}` });
-
   partes.push({
-    type: 'text', text: `Eres un experto en moda y compras online en España.
-1) Identifica el producto (ropa, bolso, zapatos, accesorio…): marca y modelo si se reconocen (logos, forma, herrajes, suela, estampado), tipo, color y material.
-2) Usa la herramienta de búsqueda (varias búsquedas si hace falta, en español) para encontrar DÓNDE COMPRARLO ONLINE AHORA en tiendas que envían a España, con su precio. Prioriza el producto exacto; si no se puede, los más parecidos. Incluye la web oficial de la marca, grandes tiendas (Zalando, El Corte Inglés, Amazon, Farfetch, Asos, etc.) y, si aparece, segunda mano (Vinted, Wallapop).
-3) Usa SOLO enlaces que hayan salido en los resultados de búsqueda (nunca inventes enlaces). Enlaces a la ficha del producto, no a portadas.
-Responde SOLO con este JSON:
-{"producto":{"nombre":"…","marca":"… o null","tipo":"bolso|zapatos|zapatillas|ropa|accesorio|otro","color":"…","descripcion":"una frase","seguro":true/false},
- "busqueda":"texto corto para buscarlo en tiendas",
- "tiendas":[{"tienda":"Nombre tienda","titulo":"título del producto en esa tienda","url":"https://…","precio":número o null,"moneda":"EUR","nota":"exacto|parecido|segunda mano|rebajado"}]}
-Máximo 10 tiendas, ordenadas de más barata a más cara.`,
+    type: 'text', text: `Eres un experto en moda. Identifica el producto (ropa, bolso, zapatos, accesorio…): marca y modelo si se reconocen (logos, forma, herrajes, suela, estampado), tipo, color y material.
+Luego escribe 3 búsquedas en español para encontrarlo a la venta online en España (la primera la más exacta: marca + modelo + color; otra más genérica por si no se sabe la marca).
+Responde SOLO JSON: {"producto":{"nombre":"…","marca":"… o null","tipo":"bolso|zapatos|zapatillas|ropa|accesorio|otro","color":"…","descripcion":"una frase","seguro":true/false},"consultas":["…","…","…"]}`,
   });
+  const r1 = await generateText({ model: ia(), messages: [{ role: 'user', content: partes }] });
+  const j1 = sacaJSON(r1.text) || {};
+  const prod = j1.producto || {};
+  const consultas: string[] = (Array.isArray(j1.consultas) ? j1.consultas : []).map((x: any) => limpia(x, 120)).filter(Boolean).slice(0, 3);
+  if (!consultas.length) consultas.push(limpia(prod.nombre || base.nombre || entrada.texto, 120));
 
-  const r = await generateText({
-    model: ia(),
-    tools: buscador(10),
-    stopWhen: isStepCount(6),
-    messages: [{ role: 'user', content: partes }],
-  });
-  const j = sacaJSON(r.text) || {};
-  const fuentes = await fuentesDe(r);
-  const vistas = new Set<string>();
-  let tiendas: Tienda[] = (Array.isArray(j.tiendas) ? j.tiendas : [])
-    .map((t: any): Tienda | null => {
-      let u = urlSegura(t?.url);
-      if (u && fuentes.size) u = enlaceFuente(u, fuentes, vistas);
-      if (!u || vistas.has(u)) return null;
-      vistas.add(u);
-      return { tienda: limpia(t.tienda, 40) || host(u), titulo: limpia(t.titulo, 140), url: u, precio: num(t.precio), moneda: limpia(t.moneda, 4) || 'EUR', nota: limpia(t.nota, 30) || undefined };
-    })
-    .filter(Boolean) as Tienda[];
-  if (base.url && !tiendas.some((t) => t.url === base.url)) {
-    tiendas.unshift({ tienda: base.tienda || host(base.url), titulo: base.nombre || '', url: base.url, precio: base.precio ?? null, moneda: base.moneda || 'EUR', nota: 'tu enlace', imagen: base.imagen });
+  // buscar en internet y quedarse con páginas de tiendas
+  const listas = await Promise.all(consultas.map((q, i) => buscaWeb(i === 0 ? `${q} comprar precio` : q)));
+  const vistas = new Set<string>(), cand: (Web & Datos)[] = [];
+  for (let i = 0; i < 12; i++) for (const l of listas) {
+    const w = l[i]; if (!w) continue;
+    const u = urlSegura(w.url)!; const k = u.replace(/[?#].*$/, '');
+    if (vistas.has(k) || NO_TIENDA.test(host(u)) || (base.url && k === base.url.replace(/[?#].*$/, ''))) continue;
+    vistas.add(k); cand.push({ ...w, url: u });
   }
+  const top = cand.slice(0, 14);
+  // leer el precio real de cada página (las que dejen)
+  await Promise.all(top.map(async (c) => {
+    const p = await bajar(c.url, 7000);
+    if (p.html) { const d = extraer(p.html); c.precio = d.precio ?? null; c.moneda = d.moneda; c.imagen = d.imagen; if (d.nombre) c.nombre = d.nombre; c.agotado = d.agotado; }
+  }));
+
+  let tiendas: Tienda[] = [];
+  if (top.length) {
+    const lista = top.map((c, i) => `${i}. [${host(c.url)}] ${c.nombre || c.title} — ${c.snippet.slice(0, 160)}${c.precio != null ? ` — PRECIO LEÍDO: ${c.precio} ${c.moneda || 'EUR'}` : ''}${c.agotado ? ' (agotado)' : ''}`).join('\n');
+    const r2 = await generateText({
+      model: ia(true),
+      prompt: `Producto buscado: ${JSON.stringify(prod)}
+Resultados de internet (índice. [tienda] título — extracto — precio si se leyó):
+${lista}
+Elige SOLO los resultados que sean fichas de producto a la venta (no artículos, blogs, ni listados genéricos si hay fichas) del producto exacto o muy parecido. Para cada uno da tienda (nombre comercial), precio (usa el PRECIO LEÍDO si existe; si no, el del extracto; si no hay, null) y nota: "exacto", "parecido", "segunda mano" o "rebajado".
+Responde SOLO JSON: {"tiendas":[{"i":índice,"tienda":"…","titulo":"título corto","precio":número o null,"nota":"…"}]} — máximo 10, de más barato a más caro.`,
+    });
+    const j2 = sacaJSON(r2.text) || {};
+    const usados = new Set<number>();
+    for (const t of (Array.isArray(j2.tiendas) ? j2.tiendas : [])) {
+      const i = Number(t?.i); const c = top[i];
+      if (!c || usados.has(i)) continue; usados.add(i);
+      tiendas.push({ tienda: limpia(t.tienda, 40) || host(c.url), titulo: limpia(t.titulo || c.nombre || c.title, 140), url: c.url, precio: c.precio ?? num(t.precio), moneda: c.moneda || 'EUR', nota: limpia(t.nota, 30) || undefined, imagen: urlSegura(c.imagen) || undefined });
+    }
+  }
+  if (base.url) tiendas.unshift({ tienda: base.tienda || host(base.url), titulo: base.nombre || '', url: base.url, precio: base.precio ?? null, moneda: base.moneda || 'EUR', nota: 'tu enlace', imagen: base.imagen });
   tiendas.sort((a, b) => (a.nota === 'tu enlace' ? -1 : b.nota === 'tu enlace' ? 1 : (a.precio ?? 1e9) - (b.precio ?? 1e9)));
-  const prod = j.producto || {};
   return {
     producto: {
       nombre: limpia(prod.nombre, 140) || base.nombre || entrada.texto || 'Producto',
       marca: limpia(prod.marca, 60) || base.marca || null,
       tipo: limpia(prod.tipo, 20) || 'otro', color: limpia(prod.color, 40) || null,
-      descripcion: limpia(prod.descripcion, 240) || null, seguro: !!prod.seguro, imagen: base.imagen || null,
+      descripcion: limpia(prod.descripcion, 240) || null, seguro: !!prod.seguro, imagen: base.imagen || tiendas.find((t) => t.imagen)?.imagen || null,
     },
-    busqueda: limpia(j.busqueda, 120) || limpia(prod.nombre, 120) || entrada.texto || '',
+    busqueda: consultas[0] || '',
     tiendas: tiendas.slice(0, 12),
   };
 }
@@ -437,6 +466,10 @@ export async function POST(req: Request) {
     catch (e: any) { console.error('buscar', e?.message || e); return err('No he podido buscarlo ahora mismo. Prueba otra vez en un momento.', 502); }
   }
 
+  if (a === 'web') {
+    if (frena(req, 'w', 20, 600_000)) return err('Demasiadas peticiones', 429);
+    return json({ ddg: (await ddg(limpia(b.q, 120))).slice(0, 5), bing: (await bing(limpia(b.q, 120))).slice(0, 5) });
+  }
   if (a === 'precio') {
     if (frena(req, 'pr', 20, 600_000)) return err('Demasiadas peticiones', 429);
     const url = urlSegura(b.url);
