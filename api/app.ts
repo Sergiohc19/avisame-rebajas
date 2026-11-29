@@ -469,6 +469,9 @@ export async function POST(req: Request) {
   if (a === 'raw') {
     const p = await bajar(`https://search.brave.com/search?q=${encodeURIComponent(limpia(b.q, 120))}&source=web`, 9000);
     const h = p.html; const i = h.indexOf(String(b.f || 'es.coach.com'));
+    const k = h.indexOf('url:"https://es.coach.com'); const blob = h.slice(Math.max(0, k - 700), k + 1500);
+    const tu = [...h.matchAll(/title:"((?:[^"\\]|\\.)*)",url:"(https?:\/\/[^"]+)"/g)].map((m) => [m[1].slice(0, 60), m[2].slice(0, 90)]).slice(0, 12);
+    if (b.blob) return json({ blob, tu });
     const occ = [...h.matchAll(/https:\/\/es\.coach\.com[^"'<\s]{0,150}/g)].map((m) => h.slice(Math.max(0, m.index! - 80), m.index! + 160)).slice(0, 4);
     const go = h.match(/href="(\/go\/v1\/[^"]+)"/)?.[1];
     let loc = null; if (go) { const r = await fetch('https://search.brave.com' + decodeEnt(go), { redirect: 'manual', headers: { 'user-agent': UA } }); loc = [r.status, r.headers.get('location')]; }
