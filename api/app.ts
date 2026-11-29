@@ -216,6 +216,8 @@ ${textoVisible(p.html)}`,
   try {
     const q = pista ? `${pista} ${host(url)}` : url;
     const res = (await buscaWeb(q)).filter((r) => host(r.url) === host(url)).slice(0, 5);
+    const exacto = res.find((r) => r.url.replace(/[?#].*$/, '') === url.replace(/[?#].*$/, '') && r.precio);
+    if (exacto) return { nombre: pista || exacto.title, precio: exacto.precio!, moneda: exacto.moneda || 'EUR', imagen: exacto.imagen, fuente: 'busqueda', final: url };
     if (res.length) {
       const { text } = await generateText({
         model: ia(true),
@@ -231,7 +233,29 @@ ${textoVisible(p.html)}`,
 }
 
 // ───────── buscador web gratis (DuckDuckGo, y Bing si falla) ─────────
-type Web = { title: string; url: string; snippet: string };
+type Web = { title: string; url: string; snippet: string; precio?: number | null; moneda?: string; imagen?: string };
+const jsStr = (x: string) => { try { return JSON.parse('"' + x + '"'); } catch { return x; } };
+/** Brave Search (HTML): trae título, enlace, extracto y, si la tienda lo publica, precio e imagen. */
+async function brave(q: string): Promise<Web[]> {
+  const p = await bajar(`https://search.brave.com/search?q=${encodeURIComponent(q)}&source=web`, 9000);
+  const h = p.html;
+  if (!h) return [];
+  const ms = [...h.matchAll(/\{title:"((?:[^"\\]|\\.)*)",url:"(https?:\/\/[^"]+)"/g)];
+  const out: Web[] = []; const vistos = new Set<string>();
+  ms.forEach((m, i) => {
+    const url = jsStr(m[2]);
+    if (vistos.has(url)) return; vistos.add(url);
+    const chunk = h.slice(m.index!, Math.min(ms[i + 1]?.index ?? h.length, m.index! + 8000));
+    const desc = chunk.match(/description:"((?:[^"\\]|\\.)*)"/);
+    const prod = chunk.indexOf('product:{');
+    const pz = prod >= 0 ? chunk.slice(prod) : '';
+    const pr = pz.match(/price:"([\d.,]+)"/);
+    const cur = pz.match(/priceCurrency:"([A-Z]{3})"/);
+    const img = chunk.match(/original:"(https?:\/\/[^"]+)"/);
+    out.push({ title: strip(jsStr(m[1])), url, snippet: strip(jsStr(desc?.[1] || '')).slice(0, 300), precio: pr ? num(pr[1]) : null, moneda: cur?.[1], imagen: img ? jsStr(img[1]) : undefined });
+  });
+  return out;
+}
 const strip = (h: string) => decodeEnt(h.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
 async function ddg(q: string): Promise<Web[]> {
   const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 9000);
@@ -270,8 +294,8 @@ async function bing(q: string): Promise<Web[]> {
   } catch { return []; } finally { clearTimeout(t); }
 }
 async function buscaWeb(q: string): Promise<Web[]> {
-  let r = await ddg(q);
-  if (r.length < 3) r = r.concat(await bing(q));
+  let r = await brave(q);
+  if (r.length < 3) r = r.concat(await ddg(q));
   return r.filter((x) => urlSegura(x.url));
 }
 const NO_TIENDA = /(pinterest|instagram|facebook|tiktok|youtube|twitter|x\.com|reddit|wikipedia|quora|forocoches|blogspot|wordpress\.com|medium\.com|duckduckgo|bing\.com|google\.)/i;
@@ -309,13 +333,13 @@ Responde SOLO JSON: {"producto":{"nombre":"…","marca":"… o null","tipo":"bol
     const w = l[i]; if (!w) continue;
     const u = urlSegura(w.url)!; const k = u.replace(/[?#].*$/, '');
     if (vistas.has(k) || NO_TIENDA.test(host(u)) || (base.url && k === base.url.replace(/[?#].*$/, ''))) continue;
-    vistas.add(k); cand.push({ ...w, url: u });
+    vistas.add(k); cand.push({ ...w, url: u, precio: w.precio ?? null });
   }
   const top = cand.slice(0, 14);
   // leer el precio real de cada página (las que dejen)
   await Promise.all(top.map(async (c) => {
     const p = await bajar(c.url, 7000);
-    if (p.html) { const d = extraer(p.html); c.precio = d.precio ?? null; c.moneda = d.moneda; c.imagen = d.imagen; if (d.nombre) c.nombre = d.nombre; c.agotado = d.agotado; }
+    if (p.html) { const d = extraer(p.html); if (d.precio != null) { c.precio = d.precio; c.moneda = d.moneda; } c.imagen = d.imagen || c.imagen; if (d.nombre && p.ok) c.nombre = d.nombre; c.agotado = d.agotado; }
   }));
 
   let tiendas: Tienda[] = [];
@@ -466,20 +490,9 @@ export async function POST(req: Request) {
     catch (e: any) { console.error('buscar', e?.message || e); return err('No he podido buscarlo ahora mismo. Prueba otra vez en un momento.', 502); }
   }
 
-  if (a === 'raw') {
-    const p = await bajar(`https://search.brave.com/search?q=${encodeURIComponent(limpia(b.q, 120))}&source=web`, 9000);
-    const h = p.html; const i = h.indexOf(String(b.f || 'es.coach.com'));
-    const k = h.indexOf('url:"https://es.coach.com'); const blob = h.slice(Math.max(0, k - 700), k + 1500);
-    const tu = [...h.matchAll(/title:"((?:[^"\\]|\\.)*)",url:"(https?:\/\/[^"]+)"/g)].map((m) => [m[1].slice(0, 60), m[2].slice(0, 90)]).slice(0, 12);
-    if (b.blob) return json({ blob, tu });
-    const occ = [...h.matchAll(/https:\/\/es\.coach\.com[^"'<\s]{0,150}/g)].map((m) => h.slice(Math.max(0, m.index! - 80), m.index! + 160)).slice(0, 4);
-    const go = h.match(/href="(\/go\/v1\/[^"]+)"/)?.[1];
-    let loc = null; if (go) { const r = await fetch('https://search.brave.com' + decodeEnt(go), { redirect: 'manual', headers: { 'user-agent': UA } }); loc = [r.status, r.headers.get('location')]; }
-    return json({ occ, loc, len: h.length, i, around: h.slice(Math.max(0, i - 1500), i + 1500), urlish: (h.match(/"url":"https[^"]{0,120}"/g) || []).slice(0, 8), desc: (h.match(/"description":"[^"]{0,100}/g) || []).slice(0, 3) });
-  }
   if (a === 'web') {
     if (frena(req, 'w', 20, 600_000)) return err('Demasiadas peticiones', 429);
-    return json({ ddg: (await ddg(limpia(b.q, 120))).slice(0, 5), bing: (await bing(limpia(b.q, 120))).slice(0, 5) });
+    return json({ brave: (await brave(limpia(b.q, 120))).slice(0, 8) });
   }
   if (a === 'precio') {
     if (frena(req, 'pr', 20, 600_000)) return err('Demasiadas peticiones', 429);
