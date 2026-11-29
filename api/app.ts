@@ -405,6 +405,12 @@ Responde SOLO JSON: {"tiendas":[{"i":índice,"tienda":"…","titulo":"título co
       tiendas.push({ tienda: (c as any).tienda || limpia(t.tienda, 40) || host(c.url), titulo: limpia(t.titulo || c.nombre || c.title, 140), url: c.url, precio: c.precio ?? num(t.precio), moneda: c.moneda || 'EUR', nota: limpia(t.nota, 30) || undefined, imagen: urlSegura(c.imagen) || undefined, gs: (c as any).gs });
     }
   }
+  // quitar repetidas: misma tienda y mismo precio (se prefiere el enlace directo a la tienda)
+  const marca = (t: Tienda) => (t.gs ? t.tienda : host(t.url).replace(/^(es|www|shop|m)\./, '').split('.')[0]).toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, '');
+  tiendas.sort((a, b) => Number(!!a.gs) - Number(!!b.gs));
+  const ya = new Set<string>();
+  tiendas = tiendas.filter((t) => { const k = marca(t) + '|' + (t.precio ?? '?'); if (ya.has(k)) return false; ya.add(k); return true; });
+  for (const t of tiendas) if (!t.gs && /^[a-z0-9-]+\.[a-z.]+$/i.test(t.tienda)) { const n = host(t.url).replace(/^(es|www|shop|m)\./, '').split('.')[0]; t.tienda = n.charAt(0).toUpperCase() + n.slice(1); }
   if (base.url) tiendas.unshift({ tienda: base.tienda || host(base.url), titulo: base.nombre || '', url: base.url, precio: base.precio ?? null, moneda: base.moneda || 'EUR', nota: 'tu enlace', imagen: base.imagen });
   tiendas.sort((a, b) => (a.nota === 'tu enlace' ? -1 : b.nota === 'tu enlace' ? 1 : (a.precio ?? 1e9) - (b.precio ?? 1e9)));
   return {
