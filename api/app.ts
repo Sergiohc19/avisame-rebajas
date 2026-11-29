@@ -34,7 +34,7 @@ type Item = {
   avisado: number | null; historial: Punto[]; creado: number; ultima: number; error?: string; fuente?: string; gs?: GS;
 };
 type Usuario = { sub?: any; items: Item[]; creado: number };
-type GS = { q: string; source: string; title: string }; // producto de Google Shopping: se sigue por tienda + título
+type GS = { q: string; source: string; title: string; id?: string }; // producto de Google Shopping: se sigue por tienda + título
 type Tienda = { tienda: string; titulo: string; url: string; precio: number | null; moneda: string; nota?: string; imagen?: string; gs?: GS };
 
 // ───────── utilidades ─────────
@@ -315,7 +315,7 @@ async function serper(tipo: 'search' | 'shopping', q: string): Promise<any> {
 const limpiaFuente = (s: any) => limpia(String(s || '').split(' - ')[0].replace(/\.(com|es|net)$/i, ''), 40);
 async function compras(q: string): Promise<Web[]> {
   const j = await serper('shopping', q);
-  return (j?.shopping || []).map((x: any): Web => ({ title: limpia(x.title, 160), url: String(x.link || ''), snippet: [x.source, x.delivery, x.rating ? `${x.rating}★` : ''].filter(Boolean).join(' · '), precio: num(x.price), moneda: 'EUR', imagen: x.imageUrl, tienda: limpiaFuente(x.source), gs: { q, source: limpia(x.source, 80), title: limpia(x.title, 160) } } as any)).filter((w: Web) => urlSegura(w.url));
+  return (j?.shopping || []).map((x: any): Web => ({ title: limpia(x.title, 160), url: String(x.link || ''), snippet: [x.source, x.delivery, x.rating ? `${x.rating}★` : ''].filter(Boolean).join(' · '), precio: num(x.price), moneda: 'EUR', imagen: x.imageUrl, tienda: limpiaFuente(x.source), gs: { q, source: limpia(x.source, 80), title: limpia(x.title, 160), id: x.productId ? limpia(x.productId, 40) : undefined } } as any)).filter((w: Web) => urlSegura(w.url));
 }
 async function buscaWeb(q: string): Promise<Web[]> {
   if (SERPER) {
@@ -435,12 +435,17 @@ const eur = (n: number | null, m = 'EUR') => n == null ? '¿?' : n.toLocaleStrin
 
 /** Revisa un aviso. Devuelve el texto del aviso si hay que avisar. */
 async function precioGS(gs: GS): Promise<(Datos & { fuente: string; final: string; error?: string }) | null> {
-  const res = await compras(gs.title);
-  const misma = res.filter((r) => ((r as any).gs as GS).source.toLowerCase() === gs.source.toLowerCase());
-  let mejor: Web | null = null, nota = 0;
-  for (const r of misma) { const n = parecido(r.title, gs.title) * 0.5 + parecido(gs.title, r.title) * 0.5; if (n > nota) { nota = n; mejor = r; } }
-  if (mejor && nota >= 0.75 && mejor.precio) return { precio: mejor.precio, moneda: 'EUR', imagen: mejor.imagen, fuente: 'google-shopping', final: mejor.url };
-  return { precio: null, fuente: 'ninguna', final: '', error: misma.length ? 'No encuentro ahora ese producto en esa tienda' : 'Esa tienda ya no aparece en Google Shopping (¿agotado?)' };
+  let vista = false;
+  for (const q of [gs.q, gs.title].filter((x, i, arr) => x && arr.indexOf(x) === i)) {
+    const res = await compras(q);
+    const misma = res.filter((r) => ((r as any).gs as GS).source.toLowerCase() === gs.source.toLowerCase());
+    if (misma.length) vista = true;
+    const igual = (r: Web) => { const g = (r as any).gs as GS; return (gs.id && g.id === gs.id) || g.title.toLowerCase() === gs.title.toLowerCase(); };
+    let mejor = misma.find(igual) || null;
+    if (!mejor) { let nota = 0; for (const r of misma) { const n = (parecido(r.title, gs.title) + parecido(gs.title, r.title)) / 2; if (n > nota) { nota = n; mejor = r; } } if (nota < 0.85) mejor = null; }
+    if (mejor?.precio) return { precio: mejor.precio, moneda: 'EUR', imagen: mejor.imagen, fuente: 'google-shopping', final: mejor.url };
+  }
+  return { precio: null, fuente: 'ninguna', final: '', error: vista ? 'Hoy no encuentro ese producto en esa tienda' : 'Esa tienda no lo muestra ahora (¿agotado?)' };
 }
 
 async function revisa(it: Item): Promise<string | null> {
@@ -560,7 +565,7 @@ export async function POST(req: Request) {
     if (ya) return json({ item: ya, items: u.items });
     if (u.items.length >= MAX_ITEMS) return err(`Como mucho ${MAX_ITEMS} avisos. Quita alguno.`);
     const precio = num(i.precio);
-    const gs: GS | undefined = i.gs && typeof i.gs.title === 'string' && typeof i.gs.source === 'string' ? { q: limpia(i.gs.q, 160), source: limpia(i.gs.source, 80), title: limpia(i.gs.title, 160) } : undefined;
+    const gs: GS | undefined = i.gs && typeof i.gs.title === 'string' && typeof i.gs.source === 'string' ? { q: limpia(i.gs.q, 160), source: limpia(i.gs.source, 80), title: limpia(i.gs.title, 160), id: i.gs.id ? limpia(i.gs.id, 40) : undefined } : undefined;
     const it: Item = {
       gs,
       id: rid(), url, nombre: limpia(i.nombre, 140) || host(url), tienda: limpia(i.tienda, 40) || host(url),
