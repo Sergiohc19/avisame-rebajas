@@ -12,10 +12,19 @@
    Los datos de cada móvil se guardan en Vercel Blob (privado) en u/<id>.json. */
 import { generateText, gateway, isStepCount } from 'ai';
 import { get, put, list } from '@vercel/blob';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import * as webpush from 'web-push';
 
 const MODEL = process.env.MODELO || 'google/gemini-3.5-flash';
 const MODEL_LITE = process.env.MODELO_LITE || 'google/gemini-3.5-flash-lite';
+// Con una clave gratis de Google AI Studio (GEMINI_API_KEY) se usa Gemini + Búsqueda de Google;
+// si no, Vercel AI Gateway.
+const GKEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+const google = GKEY ? createGoogleGenerativeAI({ apiKey: GKEY }) : null;
+const ia = (lite = false): any => google ? google(lite ? (process.env.GEMINI_LITE || 'gemini-flash-lite-latest') : (process.env.GEMINI || 'gemini-flash-latest')) : (lite ? MODEL_LITE : MODEL);
+const buscador = (max = 10): any => google
+  ? { google_search: google.tools.googleSearch({}) }
+  : { buscar: gateway.tools.parallelSearch({ mode: 'fast', maxResults: max, location: 'es' }) };
 const SITE = 'https://avisame-rebajas.vercel.app';
 const MAX_ITEMS = 40;
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
@@ -194,7 +203,7 @@ async function precioDe(url: string, pista?: string): Promise<Datos & { fuente: 
     if (!bloqueada) {
       try {
         const { text } = await generateText({
-          model: MODEL_LITE,
+          model: ia(true),
           prompt: `Texto de una página de tienda online (${host(p.final)}). Di el precio ACTUAL de venta del producto principal (si está rebajado, el precio rebajado, no el tachado).
 Responde solo JSON: {"precio": número o null, "moneda": "EUR", "nombre": "nombre corto del producto", "agotado": true/false}
 ---
@@ -209,8 +218,8 @@ ${textoVisible(p.html)}`,
   // la tienda no deja leer la página: buscar el precio en internet
   try {
     const { text } = await generateText({
-      model: MODEL,
-      tools: { buscar: gateway.tools.parallelSearch({ mode: 'fast', maxResults: 6, location: 'es' }) },
+      model: ia(),
+      tools: buscador(6),
       stopWhen: isStepCount(3),
       prompt: `¿Cuál es el precio actual de este producto en esta tienda? Enlace: ${url}${pista ? `\nProducto: ${pista}` : ''}
 Busca en internet y responde solo JSON: {"precio": número o null, "moneda": "EUR", "nombre": "nombre del producto"}. Si no lo encuentras con seguridad, "precio": null.`,
@@ -229,11 +238,26 @@ function urlsDe(steps: any[]): Set<string> {
   for (const m of txt.matchAll(/https?:\/\/[^"\\\s)]+/g)) s.add(m[0].replace(/[.,]+$/, ''));
   return s;
 }
-function urlEnFuentes(u: string, fuentes: Set<string>) {
-  if (fuentes.has(u)) return true;
-  const sin = u.replace(/[?#].*$/, '').replace(/\/$/, '');
-  for (const f of fuentes) if (f.replace(/[?#].*$/, '').replace(/\/$/, '') === sin) return true;
-  return false;
+/** Los enlaces de la Búsqueda de Google llegan como redirecciones: se resuelven a la página real. */
+async function resuelve(u: string): Promise<string> {
+  if (!/grounding-api-redirect|vertexaisearch\.cloud\.google\.com/.test(u)) return u;
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 5000);
+  try { const r = await fetch(u, { redirect: 'manual', signal: ctl.signal }); return r.headers.get('location') || u; }
+  catch { return u; } finally { clearTimeout(t); }
+}
+async function fuentesDe(r: any): Promise<Set<string>> {
+  const s = urlsDe(r.steps as any[]);
+  for (const src of (r.sources || [])) if (src?.url) s.add(src.url);
+  const res = await Promise.all([...s].slice(0, 40).map(resuelve));
+  return new Set(res.filter((u) => !/grounding-api-redirect|vertexaisearch/.test(u)));
+}
+/** Devuelve el enlace válido: el mismo si salió en la búsqueda, o la página de esa tienda que salió en la búsqueda. */
+function enlaceFuente(u: string, fuentes: Set<string>, usadas: Set<string>): string | null {
+  const norm = (x: string) => x.replace(/[?#].*$/, '').replace(/\/$/, '');
+  for (const f of fuentes) if (f === u || norm(f) === norm(u)) return f;
+  const h = host(u);
+  for (const f of fuentes) if (host(f) === h && !usadas.has(f) && new URL(f).pathname.length > 1) return f;
+  return null;
 }
 
 async function buscar(entrada: { foto?: string; url?: string; texto?: string }) {
@@ -264,18 +288,19 @@ Máximo 10 tiendas, ordenadas de más barata a más cara.`,
   });
 
   const r = await generateText({
-    model: MODEL,
-    tools: { buscar: gateway.tools.parallelSearch({ mode: 'fast', maxResults: 10, location: 'es' }) },
+    model: ia(),
+    tools: buscador(10),
     stopWhen: isStepCount(6),
     messages: [{ role: 'user', content: partes }],
   });
   const j = sacaJSON(r.text) || {};
-  const fuentes = urlsDe(r.steps as any[]);
+  const fuentes = await fuentesDe(r);
   const vistas = new Set<string>();
   let tiendas: Tienda[] = (Array.isArray(j.tiendas) ? j.tiendas : [])
     .map((t: any): Tienda | null => {
-      const u = urlSegura(t?.url);
-      if (!u || (fuentes.size && !urlEnFuentes(u, fuentes)) || vistas.has(u)) return null;
+      let u = urlSegura(t?.url);
+      if (u && fuentes.size) u = enlaceFuente(u, fuentes, vistas);
+      if (!u || vistas.has(u)) return null;
       vistas.add(u);
       return { tienda: limpia(t.tienda, 40) || host(u), titulo: limpia(t.titulo, 140), url: u, precio: num(t.precio), moneda: limpia(t.moneda, 4) || 'EUR', nota: limpia(t.nota, 30) || undefined };
     })
