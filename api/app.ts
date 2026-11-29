@@ -467,10 +467,9 @@ export async function POST(req: Request) {
   }
 
   if (a === 'raw') {
-    const q = encodeURIComponent(limpia(b.q, 120));
-    const urls = [`https://lite.duckduckgo.com/lite/?q=${q}&kl=es-es`, `https://www.mojeek.com/search?q=${q}`, `https://search.brave.com/search?q=${q}&source=web`, `https://search.yahoo.com/search?p=${q}&vl=lang_es`, `https://www.startpage.com/do/search?q=${q}`, `https://www.ecosia.org/search?q=${q}`];
-    const out = await Promise.all(urls.map(async (u) => { const p = await bajar(u, 8000); const t = textoVisible(p.html, 100000); return { u: host(u), s: p.status, len: p.html.length, coach: (t.match(/coach/gi) || []).length, ej: t.slice(0, 300) }; }));
-    return json(out);
+    const p = await bajar(`https://search.brave.com/search?q=${encodeURIComponent(limpia(b.q, 120))}&source=web`, 9000);
+    const h = p.html; const i = h.indexOf(String(b.f || 'es.coach.com'));
+    return json({ len: h.length, i, around: h.slice(Math.max(0, i - 1500), i + 1500), urlish: (h.match(/"url":"https[^"]{0,120}"/g) || []).slice(0, 8), desc: (h.match(/"description":"[^"]{0,100}/g) || []).slice(0, 3) });
   }
   if (a === 'web') {
     if (frena(req, 'w', 20, 600_000)) return err('Demasiadas peticiones', 429);
