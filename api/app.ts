@@ -466,6 +466,12 @@ export async function POST(req: Request) {
     catch (e: any) { console.error('buscar', e?.message || e); return err('No he podido buscarlo ahora mismo. Prueba otra vez en un momento.', 502); }
   }
 
+  if (a === 'raw') {
+    const q = encodeURIComponent(limpia(b.q, 120));
+    const urls = [`https://lite.duckduckgo.com/lite/?q=${q}&kl=es-es`, `https://www.mojeek.com/search?q=${q}`, `https://search.brave.com/search?q=${q}&source=web`, `https://search.yahoo.com/search?p=${q}&vl=lang_es`, `https://www.startpage.com/do/search?q=${q}`, `https://www.ecosia.org/search?q=${q}`];
+    const out = await Promise.all(urls.map(async (u) => { const p = await bajar(u, 8000); const t = textoVisible(p.html, 100000); return { u: host(u), s: p.status, len: p.html.length, coach: (t.match(/coach/gi) || []).length, ej: t.slice(0, 300) }; }));
+    return json(out);
+  }
   if (a === 'web') {
     if (frena(req, 'w', 20, 600_000)) return err('Demasiadas peticiones', 429);
     return json({ ddg: (await ddg(limpia(b.q, 120))).slice(0, 5), bing: (await bing(limpia(b.q, 120))).slice(0, 5) });
