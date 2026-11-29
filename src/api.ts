@@ -109,7 +109,6 @@ export function enlacesTiendas(q: string) {
     { n: 'Zalando', u: `https://www.zalando.es/catalogo/?q=${e}` },
     { n: 'El Corte Inglés', u: `https://www.elcorteingles.es/search-nwx/1/?s=${e}` },
     { n: 'Amazon', u: `https://www.amazon.es/s?k=${e}` },
-    { n: 'Vinted', u: `https://www.vinted.es/catalog?search_text=${e}` },
-    { n: 'Wallapop', u: `https://es.wallapop.com/app/search?keywords=${e}` },
+    { n: 'Farfetch', u: `https://www.farfetch.com/es/shopping/search/items.aspx?q=${e}` },
   ];
 }

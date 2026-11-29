@@ -335,6 +335,8 @@ function parecido(a: string, b: string) {
   let n = 0; for (const t of B) if (A.has(t)) n++;
   return n / B.size;
 }
+// Segunda mano: fuera (el usuario solo quiere tiendas de producto nuevo)
+const SEGUNDA_MANO = /(vinted|wallapop|vestiaire|ebay|jolicloset|milanuncios|rebelle|realreal|depop|micolet|percentil|chicfy|lampoo|labellov|reluxe|cocoon|collector square|hardly ever worn|hewi|luxclusif|designer exchange|wordans|segunda ?mano|pre-?owned|preloved|reacondicionad|vintage)/i;
 const NO_TIENDA = /(pinterest|instagram|facebook|tiktok|youtube|twitter|x\.com|reddit|wikipedia|quora|forocoches|blogspot|wordpress\.com|medium\.com|duckduckgo|bing\.com|google\.)/i;
 
 // ───────── buscar dónde lo venden ─────────
@@ -372,6 +374,7 @@ Responde SOLO JSON: {"producto":{"nombre":"…","marca":"… o null","tipo":"bol
     const w = l[i]; if (!w) continue;
     const u = urlSegura(w.url)!; const gs = (w as any).gs as GS | undefined;
     const k = gs ? `${gs.source}|${gs.title}|${w.precio}` : u.replace(/[?#].*$/, '');
+    if (SEGUNDA_MANO.test(`${gs?.source || ''} ${host(u)} ${w.title}`)) continue;
     if (vistas.has(k) || (!gs && NO_TIENDA.test(host(u))) || (base.url && k === base.url.replace(/[?#].*$/, ''))) continue;
     vistas.add(k); cand.push({ ...w, url: u, precio: w.precio ?? null });
   }
@@ -391,14 +394,14 @@ Responde SOLO JSON: {"producto":{"nombre":"…","marca":"… o null","tipo":"bol
       prompt: `Producto buscado: ${JSON.stringify(prod)}
 Resultados de internet (índice. [tienda] título — extracto — precio si se leyó):
 ${lista}
-Elige SOLO los resultados que sean fichas de producto a la venta (no artículos, blogs, ni listados genéricos si hay fichas) del producto exacto o muy parecido. Para cada uno da tienda (nombre comercial), precio (usa el PRECIO LEÍDO si existe; si no, el del extracto; si no hay, null) y nota: "exacto", "parecido", "segunda mano" o "rebajado".
+Elige SOLO los resultados que sean fichas de producto NUEVO a la venta en tiendas (nada de segunda mano, usado, vintage ni anuncios de particulares; no artículos, blogs ni listados genéricos si hay fichas) del producto exacto o muy parecido. Para cada uno da tienda (nombre comercial), precio (usa el PRECIO LEÍDO si existe; si no, el del extracto; si no hay, null) y nota: "exacto", "parecido" o "rebajado".
 Responde SOLO JSON: {"tiendas":[{"i":índice,"tienda":"…","titulo":"título corto","precio":número o null,"nota":"…"}]} — máximo 10, de más barato a más caro.`,
     });
     const j2 = sacaJSON(r2.text) || {};
     const usados = new Set<number>();
     for (const t of (Array.isArray(j2.tiendas) ? j2.tiendas : [])) {
       const i = Number(t?.i); const c = top[i];
-      if (!c || usados.has(i)) continue; usados.add(i);
+      if (!c || usados.has(i) || SEGUNDA_MANO.test(String(t?.nota || '') + ' ' + String(t?.tienda || ''))) continue; usados.add(i);
       tiendas.push({ tienda: (c as any).tienda || limpia(t.tienda, 40) || host(c.url), titulo: limpia(t.titulo || c.nombre || c.title, 140), url: c.url, precio: c.precio ?? num(t.precio), moneda: c.moneda || 'EUR', nota: limpia(t.nota, 30) || undefined, imagen: urlSegura(c.imagen) || undefined, gs: (c as any).gs });
     }
   }
