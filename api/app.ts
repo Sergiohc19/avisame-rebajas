@@ -240,7 +240,7 @@ async function brave(q: string): Promise<Web[]> {
   const p = await bajar(`https://search.brave.com/search?q=${encodeURIComponent(q)}&source=web`, 9000);
   const h = p.html;
   if (!h) return [];
-  const ms = [...h.matchAll(/\{title:"((?:[^"\\]|\\.)*)",url:"(https?:\/\/[^"]+)"/g)];
+  const ms = [...h.matchAll(/[{,]title:"((?:[^"\\]|\\.)*)",url:"(https?:\/\/[^"]+)"/g)];
   const out: Web[] = []; const vistos = new Set<string>();
   ms.forEach((m, i) => {
     const url = jsStr(m[2]);
@@ -492,7 +492,7 @@ export async function POST(req: Request) {
 
   if (a === 'web') {
     if (frena(req, 'w', 20, 600_000)) return err('Demasiadas peticiones', 429);
-    return json({ brave: (await brave(limpia(b.q, 120))).slice(0, 8) });
+    { const p = await bajar(`https://search.brave.com/search?q=${encodeURIComponent(limpia(b.q, 120))}&source=web`, 9000); return json({ s: p.status, len: p.html.length, t: textoVisible(p.html, 300), brave: (await brave(limpia(b.q, 120))).slice(0, 12) }); }
   }
   if (a === 'precio') {
     if (frena(req, 'pr', 20, 600_000)) return err('Demasiadas peticiones', 429);
