@@ -492,7 +492,7 @@ export async function POST(req: Request) {
 
   if (a === 'web') {
     if (frena(req, 'w', 20, 600_000)) return err('Demasiadas peticiones', 429);
-    { const p = await bajar(`https://search.brave.com/search?q=${encodeURIComponent(limpia(b.q, 120))}&source=web`, 9000); return json({ s: p.status, len: p.html.length, t: textoVisible(p.html, 300), brave: (await brave(limpia(b.q, 120))).slice(0, 12) }); }
+    { const p = await bajar(`https://search.brave.com/search?q=${encodeURIComponent(limpia(b.q, 120))}&source=web`, 9000); const f = String(b.f || ''); const occ = f ? [...p.html.matchAll(new RegExp(f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'))].map((m) => p.html.slice(Math.max(0, m.index! - 300), m.index! + 500)).slice(-3) : []; return json({ occ, s: p.status, len: p.html.length, t: textoVisible(p.html, 300), brave: (await brave(limpia(b.q, 120))).slice(0, 12) }); }
   }
   if (a === 'precio') {
     if (frena(req, 'pr', 20, 600_000)) return err('Demasiadas peticiones', 429);
