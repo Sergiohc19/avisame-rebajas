@@ -31,10 +31,11 @@ type Punto = [number, number]; // [fecha ms, precio]
 type Item = {
   id: string; url: string; nombre: string; tienda: string; imagen?: string; moneda: string;
   precio: number | null; inicial: number | null; minimo: number | null; objetivo: number | null;
-  avisado: number | null; historial: Punto[]; creado: number; ultima: number; error?: string; fuente?: string;
+  avisado: number | null; historial: Punto[]; creado: number; ultima: number; error?: string; fuente?: string; gs?: GS;
 };
 type Usuario = { sub?: any; items: Item[]; creado: number };
-type Tienda = { tienda: string; titulo: string; url: string; precio: number | null; moneda: string; nota?: string; imagen?: string };
+type GS = { q: string; source: string; title: string }; // producto de Google Shopping: se sigue por tienda + título
+type Tienda = { tienda: string; titulo: string; url: string; precio: number | null; moneda: string; nota?: string; imagen?: string; gs?: GS };
 
 // ───────── utilidades ─────────
 const json = (data: any, status = 200, extra: Record<string, string> = {}) =>
@@ -311,9 +312,10 @@ async function serper(tipo: 'search' | 'shopping', q: string): Promise<any> {
     return await r.json();
   } catch (e: any) { console.error('serper', e?.message); return null; } finally { clearTimeout(t); }
 }
+const limpiaFuente = (s: any) => limpia(String(s || '').split(' - ')[0].replace(/\.(com|es|net)$/i, ''), 40);
 async function compras(q: string): Promise<Web[]> {
   const j = await serper('shopping', q);
-  return (j?.shopping || []).map((x: any): Web => ({ title: limpia(x.title, 160), url: String(x.link || ''), snippet: [x.source, x.delivery, x.rating ? `${x.rating}★` : ''].filter(Boolean).join(' · '), precio: num(x.price), moneda: 'EUR', imagen: x.imageUrl, tienda: limpia(x.source, 40) } as any)).filter((w: Web) => urlSegura(w.url));
+  return (j?.shopping || []).map((x: any): Web => ({ title: limpia(x.title, 160), url: String(x.link || ''), snippet: [x.source, x.delivery, x.rating ? `${x.rating}★` : ''].filter(Boolean).join(' · '), precio: num(x.price), moneda: 'EUR', imagen: x.imageUrl, tienda: limpiaFuente(x.source), gs: { q, source: limpia(x.source, 80), title: limpia(x.title, 160) } } as any)).filter((w: Web) => urlSegura(w.url));
 }
 async function buscaWeb(q: string): Promise<Web[]> {
   if (SERPER) {
@@ -368,13 +370,15 @@ Responde SOLO JSON: {"producto":{"nombre":"…","marca":"… o null","tipo":"bol
   const vistas = new Set<string>(), cand: (Web & Datos)[] = [];
   for (let i = 0; i < 12; i++) for (const l of listas) {
     const w = l[i]; if (!w) continue;
-    const u = urlSegura(w.url)!; const k = u.replace(/[?#].*$/, '');
-    if (vistas.has(k) || NO_TIENDA.test(host(u)) || (base.url && k === base.url.replace(/[?#].*$/, ''))) continue;
+    const u = urlSegura(w.url)!; const gs = (w as any).gs as GS | undefined;
+    const k = gs ? `${gs.source}|${gs.title}|${w.precio}` : u.replace(/[?#].*$/, '');
+    if (vistas.has(k) || (!gs && NO_TIENDA.test(host(u))) || (base.url && k === base.url.replace(/[?#].*$/, ''))) continue;
     vistas.add(k); cand.push({ ...w, url: u, precio: w.precio ?? null });
   }
   const top = cand.slice(0, 14);
   // leer el precio real de cada página (las que dejen)
   await Promise.all(top.map(async (c) => {
+    if ((c as any).gs) return; // ya trae precio de Google Shopping
     const p = await bajar(c.url, 7000);
     if (p.html) { const d = extraer(p.html); if (d.precio != null) { c.precio = d.precio; c.moneda = d.moneda; } c.imagen = d.imagen || c.imagen; if (d.nombre && p.ok) c.nombre = d.nombre; c.agotado = d.agotado; }
   }));
@@ -395,7 +399,7 @@ Responde SOLO JSON: {"tiendas":[{"i":índice,"tienda":"…","titulo":"título co
     for (const t of (Array.isArray(j2.tiendas) ? j2.tiendas : [])) {
       const i = Number(t?.i); const c = top[i];
       if (!c || usados.has(i)) continue; usados.add(i);
-      tiendas.push({ tienda: (c as any).tienda || limpia(t.tienda, 40) || host(c.url), titulo: limpia(t.titulo || c.nombre || c.title, 140), url: c.url, precio: c.precio ?? num(t.precio), moneda: c.moneda || 'EUR', nota: limpia(t.nota, 30) || undefined, imagen: urlSegura(c.imagen) || undefined });
+      tiendas.push({ tienda: (c as any).tienda || limpia(t.tienda, 40) || host(c.url), titulo: limpia(t.titulo || c.nombre || c.title, 140), url: c.url, precio: c.precio ?? num(t.precio), moneda: c.moneda || 'EUR', nota: limpia(t.nota, 30) || undefined, imagen: urlSegura(c.imagen) || undefined, gs: (c as any).gs });
     }
   }
   if (base.url) tiendas.unshift({ tienda: base.tienda || host(base.url), titulo: base.nombre || '', url: base.url, precio: base.precio ?? null, moneda: base.moneda || 'EUR', nota: 'tu enlace', imagen: base.imagen });
@@ -430,8 +434,17 @@ async function avisar(u: Usuario, payload: any): Promise<'ok' | 'sin' | 'caducad
 const eur = (n: number | null, m = 'EUR') => n == null ? '¿?' : n.toLocaleString('es-ES', { style: 'currency', currency: /^[A-Z]{3}$/.test(m) ? m : 'EUR', maximumFractionDigits: n % 1 ? 2 : 0 });
 
 /** Revisa un aviso. Devuelve el texto del aviso si hay que avisar. */
+async function precioGS(gs: GS): Promise<(Datos & { fuente: string; final: string; error?: string }) | null> {
+  const res = await compras(gs.title);
+  const misma = res.filter((r) => ((r as any).gs as GS).source.toLowerCase() === gs.source.toLowerCase());
+  let mejor: Web | null = null, nota = 0;
+  for (const r of misma) { const n = parecido(r.title, gs.title) * 0.5 + parecido(gs.title, r.title) * 0.5; if (n > nota) { nota = n; mejor = r; } }
+  if (mejor && nota >= 0.75 && mejor.precio) return { precio: mejor.precio, moneda: 'EUR', imagen: mejor.imagen, fuente: 'google-shopping', final: mejor.url };
+  return { precio: null, fuente: 'ninguna', final: '', error: misma.length ? 'No encuentro ahora ese producto en esa tienda' : 'Esa tienda ya no aparece en Google Shopping (¿agotado?)' };
+}
+
 async function revisa(it: Item): Promise<string | null> {
-  const p = await precioDe(it.url, it.nombre);
+  const p = (it.gs && SERPER ? await precioGS(it.gs) : null) || await precioDe(it.url, it.nombre);
   it.ultima = Date.now();
   if (p.precio == null) { it.error = p.error || 'No se pudo leer el precio'; return null; }
   it.error = p.agotado ? 'Agotado ahora mismo' : undefined;
@@ -547,7 +560,9 @@ export async function POST(req: Request) {
     if (ya) return json({ item: ya, items: u.items });
     if (u.items.length >= MAX_ITEMS) return err(`Como mucho ${MAX_ITEMS} avisos. Quita alguno.`);
     const precio = num(i.precio);
+    const gs: GS | undefined = i.gs && typeof i.gs.title === 'string' && typeof i.gs.source === 'string' ? { q: limpia(i.gs.q, 160), source: limpia(i.gs.source, 80), title: limpia(i.gs.title, 160) } : undefined;
     const it: Item = {
+      gs,
       id: rid(), url, nombre: limpia(i.nombre, 140) || host(url), tienda: limpia(i.tienda, 40) || host(url),
       imagen: urlSegura(i.imagen) || undefined, moneda: limpia(i.moneda, 4) || 'EUR',
       precio, inicial: precio, minimo: precio, objetivo: num(i.objetivo), avisado: null,

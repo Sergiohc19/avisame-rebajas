@@ -3,9 +3,10 @@ export type Punto = [number, number];
 export type Item = {
   id: string; url: string; nombre: string; tienda: string; imagen?: string; moneda: string;
   precio: number | null; inicial: number | null; minimo: number | null; objetivo: number | null;
-  avisado: number | null; historial: Punto[]; creado: number; ultima: number; error?: string; fuente?: string;
+  avisado: number | null; historial: Punto[]; creado: number; ultima: number; error?: string; fuente?: string; gs?: GS;
 };
-export type Tienda = { tienda: string; titulo: string; url: string; precio: number | null; moneda: string; nota?: string; imagen?: string };
+export type GS = { q: string; source: string; title: string };
+export type Tienda = { tienda: string; titulo: string; url: string; precio: number | null; moneda: string; nota?: string; imagen?: string; gs?: GS };
 export type Resultado = {
   producto: { nombre: string; marca: string | null; tipo: string; color: string | null; descripcion: string | null; seguro: boolean; imagen: string | null };
   busqueda: string; tiendas: Tienda[];

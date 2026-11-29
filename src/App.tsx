@@ -188,8 +188,8 @@ function ResultadoView({ b, items, setItems, toast, nueva, irAvisos }: { b: Busq
     if (ya) { irAvisos(); return; }
     setOcupado(t.url);
     try {
-      const nombre = (p.marca && !t.titulo.toLowerCase().includes(p.marca.toLowerCase()) ? p.marca + ' · ' : '') + (t.titulo || p.nombre);
-      const res = await api.seguir({ url: t.url, nombre, tienda: t.tienda, precio: t.precio, moneda: t.moneda, imagen: t.imagen || p.imagen || undefined });
+      const nombre = t.gs ? t.titulo || p.nombre : (p.marca && !t.titulo.toLowerCase().includes(p.marca.toLowerCase()) ? p.marca + ' · ' : '') + (t.titulo || p.nombre);
+      const res = await api.seguir({ url: t.url, nombre, tienda: t.tienda, precio: t.precio, moneda: t.moneda, imagen: t.imagen || p.imagen || undefined, gs: t.gs });
       setItems(res.items);
       const st = await estadoAvisos();
       toast(st === 'activos' ? '🔔 Te aviso cuando baje de precio' : '🔔 Guardado. Activa los avisos en «Mis avisos»');
@@ -222,7 +222,7 @@ function ResultadoView({ b, items, setItems, toast, nueva, irAvisos }: { b: Busq
           return (
             <article class={'tienda' + (t.precio != null && t.precio === min ? ' mejor' : '')} key={t.url}>
               <div class="t-top">
-                <img class="fav" src={`https://www.google.com/s2/favicons?sz=64&domain=${dominio(t.url)}`} alt="" loading="lazy" referrerpolicy="no-referrer" />
+                <img class="fav" src={t.imagen || `https://www.google.com/s2/favicons?sz=64&domain=${dominio(t.url)}`} alt="" loading="lazy" referrerpolicy="no-referrer" />
                 <div class="t-info">
                   <b>{t.tienda}</b>
                   <small>{t.titulo || dominio(t.url)}</small>
