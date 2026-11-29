@@ -1,0 +1,7 @@
+{
+  "functions": { "api/app.ts": { "maxDuration": 300 } },
+  "crons": [{ "path": "/api/app?a=cron", "schedule": "0 7 * * *" }],
+  "headers": [
+    { "source": "/sw.js", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
+  ]
+}
