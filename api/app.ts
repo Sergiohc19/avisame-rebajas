@@ -412,6 +412,13 @@ export async function POST(req: Request) {
     catch (e: any) { console.error('buscar', e?.message || e); return err('No he podido buscarlo ahora mismo. Prueba otra vez en un momento.', 502); }
   }
 
+  if (a === 'precio') {
+    if (frena(req, 'pr', 20, 600_000)) return err('Demasiadas peticiones', 429);
+    const url = urlSegura(b.url);
+    if (!url) return err('Enlace no válido');
+    return json(await precioDe(url));
+  }
+
   const d = b.d;
   if (!okId(d)) return err('id no válido');
 
