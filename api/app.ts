@@ -12,7 +12,7 @@
    Los datos de cada móvil se guardan en Vercel Blob (privado) en u/<id>.json. */
 import { generateText, gateway, isStepCount } from 'ai';
 import { get, put, list } from '@vercel/blob';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 
 const MODEL = process.env.MODELO || 'google/gemini-3.5-flash';
 const MODEL_LITE = process.env.MODELO_LITE || 'google/gemini-3.5-flash-lite';
