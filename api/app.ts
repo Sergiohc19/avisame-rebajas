@@ -469,7 +469,10 @@ export async function POST(req: Request) {
   if (a === 'raw') {
     const p = await bajar(`https://search.brave.com/search?q=${encodeURIComponent(limpia(b.q, 120))}&source=web`, 9000);
     const h = p.html; const i = h.indexOf(String(b.f || 'es.coach.com'));
-    return json({ len: h.length, i, around: h.slice(Math.max(0, i - 1500), i + 1500), urlish: (h.match(/"url":"https[^"]{0,120}"/g) || []).slice(0, 8), desc: (h.match(/"description":"[^"]{0,100}/g) || []).slice(0, 3) });
+    const occ = [...h.matchAll(/https:\/\/es\.coach\.com[^"'<\s]{0,150}/g)].map((m) => h.slice(Math.max(0, m.index! - 80), m.index! + 160)).slice(0, 4);
+    const go = h.match(/href="(\/go\/v1\/[^"]+)"/)?.[1];
+    let loc = null; if (go) { const r = await fetch('https://search.brave.com' + decodeEnt(go), { redirect: 'manual', headers: { 'user-agent': UA } }); loc = [r.status, r.headers.get('location')]; }
+    return json({ occ, loc, len: h.length, i, around: h.slice(Math.max(0, i - 1500), i + 1500), urlish: (h.match(/"url":"https[^"]{0,120}"/g) || []).slice(0, 8), desc: (h.match(/"description":"[^"]{0,100}/g) || []).slice(0, 3) });
   }
   if (a === 'web') {
     if (frena(req, 'w', 20, 600_000)) return err('Demasiadas peticiones', 429);
