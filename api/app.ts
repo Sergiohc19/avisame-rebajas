@@ -212,7 +212,14 @@ ${textoVisible(p.html)}`,
       } catch { /* sigue */ }
     }
   }
-  // la tienda no deja leer la página: mirar el precio en los resultados del buscador
+  // la tienda no deja leer la página: buscar ese producto en Google Shopping y quedarse con la misma tienda
+  if (SERPER && pista) {
+    const h = host(url).replace(/^(es|shop|m)\./, '');
+    const res = (await compras(pista)).filter((r) => host(r.url).includes(h.split('.')[0]));
+    const mismo = res.find((r) => r.url.replace(/[?#].*$/, '') === url.replace(/[?#].*$/, '')) || res.find((r) => parecido(r.title, pista) >= 0.6);
+    if (mismo?.precio) return { nombre: pista, precio: mismo.precio, moneda: 'EUR', imagen: mismo.imagen, fuente: 'google-shopping', final: url };
+  }
+  // y si no, en los resultados del buscador
   try {
     const q = pista ? `${pista} ${host(url)}` : url;
     const res = (await buscaWeb(q)).filter((r) => host(r.url) === host(url)).slice(0, 5);
@@ -293,10 +300,38 @@ async function bing(q: string): Promise<Web[]> {
     return out;
   } catch { return []; } finally { clearTimeout(t); }
 }
+// Serper.dev (resultados de Google y Google Shopping). Clave gratis: SERPER_API_KEY.
+const SERPER = process.env.SERPER_API_KEY;
+async function serper(tipo: 'search' | 'shopping', q: string): Promise<any> {
+  if (!SERPER) return null;
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 12000);
+  try {
+    const r = await fetch(`https://google.serper.dev/${tipo}`, { method: 'POST', signal: ctl.signal, headers: { 'X-API-KEY': SERPER, 'content-type': 'application/json' }, body: JSON.stringify({ q, gl: 'es', hl: 'es', num: 20 }) });
+    if (!r.ok) { console.error('serper', r.status, (await r.text()).slice(0, 200)); return null; }
+    return await r.json();
+  } catch (e: any) { console.error('serper', e?.message); return null; } finally { clearTimeout(t); }
+}
+async function compras(q: string): Promise<Web[]> {
+  const j = await serper('shopping', q);
+  return (j?.shopping || []).map((x: any): Web => ({ title: limpia(x.title, 160), url: String(x.link || ''), snippet: [x.source, x.delivery, x.rating ? `${x.rating}★` : ''].filter(Boolean).join(' · '), precio: num(x.price), moneda: 'EUR', imagen: x.imageUrl, tienda: limpia(x.source, 40) } as any)).filter((w: Web) => urlSegura(w.url));
+}
 async function buscaWeb(q: string): Promise<Web[]> {
+  if (SERPER) {
+    const j = await serper('search', q);
+    const r: Web[] = (j?.organic || []).map((x: any) => ({ title: limpia(x.title, 160), url: String(x.link || ''), snippet: limpia(x.snippet, 300), precio: num(x.price ?? x.attributes?.Precio ?? x.attributes?.Price) }));
+    if (r.length) return r.filter((x) => urlSegura(x.url));
+  }
   let r = await brave(q);
   if (r.length < 3) r = r.concat(await ddg(q));
   return r.filter((x) => urlSegura(x.url));
+}
+/** Parecido entre dos títulos (0–1): qué parte de las palabras de b están en a. */
+function parecido(a: string, b: string) {
+  const w = (x: string) => new Set(x.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9]+/).filter((t) => t.length > 2));
+  const A = w(a), B = w(b);
+  if (!B.size) return 0;
+  let n = 0; for (const t of B) if (A.has(t)) n++;
+  return n / B.size;
 }
 const NO_TIENDA = /(pinterest|instagram|facebook|tiktok|youtube|twitter|x\.com|reddit|wikipedia|quora|forocoches|blogspot|wordpress\.com|medium\.com|duckduckgo|bing\.com|google\.)/i;
 
@@ -327,7 +362,9 @@ Responde SOLO JSON: {"producto":{"nombre":"…","marca":"… o null","tipo":"bol
   if (!consultas.length) consultas.push(limpia(prod.nombre || base.nombre || entrada.texto, 120));
 
   // buscar en internet y quedarse con páginas de tiendas
-  const listas = await Promise.all(consultas.map((q, i) => buscaWeb(i === 0 ? `${q} comprar precio` : q)));
+  const listas = SERPER
+    ? await Promise.all([compras(consultas[0]), consultas[1] ? compras(consultas[1]) : Promise.resolve([]), buscaWeb(`${consultas[0]} comprar`)])
+    : await Promise.all(consultas.map((q, i) => buscaWeb(i === 0 ? `${q} comprar precio` : q)));
   const vistas = new Set<string>(), cand: (Web & Datos)[] = [];
   for (let i = 0; i < 12; i++) for (const l of listas) {
     const w = l[i]; if (!w) continue;
@@ -344,7 +381,7 @@ Responde SOLO JSON: {"producto":{"nombre":"…","marca":"… o null","tipo":"bol
 
   let tiendas: Tienda[] = [];
   if (top.length) {
-    const lista = top.map((c, i) => `${i}. [${host(c.url)}] ${c.nombre || c.title} — ${c.snippet.slice(0, 160)}${c.precio != null ? ` — PRECIO LEÍDO: ${c.precio} ${c.moneda || 'EUR'}` : ''}${c.agotado ? ' (agotado)' : ''}`).join('\n');
+    const lista = top.map((c, i) => `${i}. [${(c as any).tienda || host(c.url)}] ${c.nombre || c.title} — ${c.snippet.slice(0, 160)}${c.precio != null ? ` — PRECIO LEÍDO: ${c.precio} ${c.moneda || 'EUR'}` : ''}${c.agotado ? ' (agotado)' : ''}`).join('\n');
     const r2 = await generateText({
       model: ia(true),
       prompt: `Producto buscado: ${JSON.stringify(prod)}
@@ -358,7 +395,7 @@ Responde SOLO JSON: {"tiendas":[{"i":índice,"tienda":"…","titulo":"título co
     for (const t of (Array.isArray(j2.tiendas) ? j2.tiendas : [])) {
       const i = Number(t?.i); const c = top[i];
       if (!c || usados.has(i)) continue; usados.add(i);
-      tiendas.push({ tienda: limpia(t.tienda, 40) || host(c.url), titulo: limpia(t.titulo || c.nombre || c.title, 140), url: c.url, precio: c.precio ?? num(t.precio), moneda: c.moneda || 'EUR', nota: limpia(t.nota, 30) || undefined, imagen: urlSegura(c.imagen) || undefined });
+      tiendas.push({ tienda: (c as any).tienda || limpia(t.tienda, 40) || host(c.url), titulo: limpia(t.titulo || c.nombre || c.title, 140), url: c.url, precio: c.precio ?? num(t.precio), moneda: c.moneda || 'EUR', nota: limpia(t.nota, 30) || undefined, imagen: urlSegura(c.imagen) || undefined });
     }
   }
   if (base.url) tiendas.unshift({ tienda: base.tienda || host(base.url), titulo: base.nombre || '', url: base.url, precio: base.precio ?? null, moneda: base.moneda || 'EUR', nota: 'tu enlace', imagen: base.imagen });
@@ -429,7 +466,7 @@ async function enLotes<T>(arr: T[], n: number, fn: (x: T) => Promise<void>) {
 
 async function revisaUsuario(d: string, u: Usuario, soloAntiguos = true, id?: string) {
   const ahora = Date.now();
-  const objetivo = u.items.filter((it) => id ? it.id === id : (!soloAntiguos || ahora - it.ultima > 6 * 3600_000));
+  const objetivo = u.items.filter((it) => id ? it.id === id : (!soloAntiguos || ahora - it.ultima > 20 * 3600_000));
   const bajadas: { it: Item; txt: string }[] = [];
   await enLotes(objetivo, 4, async (it) => { const t = await revisa(it); if (t) bajadas.push({ it, txt: t }); });
   let push: string = 'sin';

@@ -262,8 +262,8 @@ function Avisos({ items, setItems, toast, irBuscar }: { items: Item[]; setItems:
 
   useEffect(() => {
     estadoAvisos().then(setEstado);
-    // al abrir, mirar los precios que llevan más de 6 h sin revisar
-    if (items.some((i) => Date.now() - i.ultima > 6 * 3600_000)) {
+    // al abrir, mirar los precios que llevan casi un día sin revisar
+    if (items.some((i) => Date.now() - i.ultima > 20 * 3600_000)) {
       setOcupado('todos');
       api.comprobar().then((r) => { setItems(r.items); if (r.bajadas.length) toast(`🔻 ¡${r.bajadas.length} ha${r.bajadas.length > 1 ? 'n' : ''} bajado!`); }).catch(() => {}).finally(() => setOcupado(''));
     }
