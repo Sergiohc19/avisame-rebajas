@@ -527,10 +527,6 @@ export async function POST(req: Request) {
     catch (e: any) { console.error('buscar', e?.message || e); return err('No he podido buscarlo ahora mismo. Prueba otra vez en un momento.', 502); }
   }
 
-  if (a === 'web') {
-    if (frena(req, 'w', 20, 600_000)) return err('Demasiadas peticiones', 429);
-    { const p = await bajar(`https://search.brave.com/search?q=${encodeURIComponent(limpia(b.q, 120))}&source=web`, 9000); const f = String(b.f || ''); const occ = f ? [...p.html.matchAll(new RegExp(f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'))].map((m) => p.html.slice(Math.max(0, m.index! - 300), m.index! + 500)).slice(-3) : []; const go = p.html.match(/url:"(\/go\/v1\/[^"]+)"/)?.[1]; let gor: any = null; if (go) { const r = await fetch('https://search.brave.com' + go, { redirect: 'manual', headers: { 'user-agent': UA, referer: 'https://search.brave.com/' } }); const t = await r.text(); gor = { s: r.status, loc: r.headers.get('location'), body: t.slice(0, 1500) }; } return json({ gor, occ, s: p.status, len: p.html.length, t: textoVisible(p.html, 300), brave: (await brave(limpia(b.q, 120))).slice(0, 12) }); }
-  }
   if (a === 'precio') {
     if (frena(req, 'pr', 20, 600_000)) return err('Demasiadas peticiones', 429);
     const url = urlSegura(b.url);
