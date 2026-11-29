@@ -434,22 +434,25 @@ async function avisar(u: Usuario, payload: any): Promise<'ok' | 'sin' | 'caducad
 const eur = (n: number | null, m = 'EUR') => n == null ? '¿?' : n.toLocaleString('es-ES', { style: 'currency', currency: /^[A-Z]{3}$/.test(m) ? m : 'EUR', maximumFractionDigits: n % 1 ? 2 : 0 });
 
 /** Revisa un aviso. Devuelve el texto del aviso si hay que avisar. */
-async function precioGS(gs: GS): Promise<(Datos & { fuente: string; final: string; error?: string }) | null> {
+async function precioGS(gs: GS, ultimo: number | null = null): Promise<(Datos & { fuente: string; final: string; error?: string }) | null> {
   let vista = false;
   for (const q of [gs.q, gs.title].filter((x, i, arr) => x && arr.indexOf(x) === i)) {
     const res = await compras(q);
     const misma = res.filter((r) => ((r as any).gs as GS).source.toLowerCase() === gs.source.toLowerCase());
     if (misma.length) vista = true;
     const igual = (r: Web) => { const g = (r as any).gs as GS; return (gs.id && g.id === gs.id) || g.title.toLowerCase() === gs.title.toLowerCase(); };
-    let mejor = misma.find(igual) || null;
-    if (!mejor) { let nota = 0; for (const r of misma) { const n = (parecido(r.title, gs.title) + parecido(gs.title, r.title)) / 2; if (n > nota) { nota = n; mejor = r; } } if (nota < 0.85) mejor = null; }
+    // si hay varias ofertas iguales (p. ej. varios anuncios de segunda mano), la de precio más cercano al último conocido
+    const iguales = misma.filter(igual).filter((r) => r.precio);
+    if (ultimo != null) iguales.sort((a, b) => Math.abs(a.precio! - ultimo) - Math.abs(b.precio! - ultimo));
+    let mejor: Web | null = iguales[0] || null;
+    if (!mejor && !gs.id) { let nota = 0; for (const r of misma) { const n = (parecido(r.title, gs.title) + parecido(gs.title, r.title)) / 2; if (n > nota) { nota = n; mejor = r; } } if (nota < 0.85) mejor = null; }
     if (mejor?.precio) return { precio: mejor.precio, moneda: 'EUR', imagen: mejor.imagen, fuente: 'google-shopping', final: mejor.url };
   }
   return { precio: null, fuente: 'ninguna', final: '', error: vista ? 'Hoy no encuentro ese producto en esa tienda' : 'Esa tienda no lo muestra ahora (¿agotado?)' };
 }
 
 async function revisa(it: Item): Promise<string | null> {
-  const p = (it.gs && SERPER ? await precioGS(it.gs) : null) || await precioDe(it.url, it.nombre);
+  const p = (it.gs && SERPER ? await precioGS(it.gs, it.precio) : null) || await precioDe(it.url, it.nombre);
   it.ultima = Date.now();
   if (p.precio == null) { it.error = p.error || 'No se pudo leer el precio'; return null; }
   it.error = p.agotado ? 'Agotado ahora mismo' : undefined;
